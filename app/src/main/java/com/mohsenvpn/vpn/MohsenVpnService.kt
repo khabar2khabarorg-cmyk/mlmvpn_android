@@ -34,10 +34,11 @@ class MohsenVpnService : VpnService() {
         try {
             val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
                 ?: throw IllegalStateException("این دستگاه با ABI پشتیبانی‌شده سازگار نیست")
-            val binary = File(filesDir, "aether")
-            if (!binary.exists()) {
-                assets.open("$abi/aether").use { input -> binary.outputStream().use(input::copyTo) }
-                Os.chmod(binary.absolutePath, 493)
+            // Android extracts jniLibs into the executable nativeLibraryDir.
+            // Executing a copied binary from filesDir can fail with EACCES on modern Android.
+            val binary = File(applicationInfo.nativeLibraryDir, "libaether.so")
+            if (!binary.isFile || !binary.canExecute()) {
+                throw IllegalStateException("فایل اجرایی Aether در پوشهٔ native برنامه پیدا نشد یا مجوز اجرا ندارد: ${binary.absolutePath}")
             }
 
             val log = File(filesDir, "aether.log")
