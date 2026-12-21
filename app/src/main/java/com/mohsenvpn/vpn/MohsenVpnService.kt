@@ -1,0 +1,141 @@
+package com.mohsenvpn.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import com.mohsenvpn.MainActivity
+import com.mohsenvpn.R
+import hev.htproxy.TProxyService
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
+
+class MohsenVpnService : VpnService() {
+    private var tun: ParcelFileDescriptor? = null
+    private var aether: Process? = null
+    private val bridge = TProxyService()
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> stopTunnel()
+            ACTION_START -> {
+                startForeground(NOTIFICATION_ID, notification("در حال راه‌اندازی موتور Aether"))
+                Thread { startTunnel() }.start()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startTunnel() {
+        try {
+            System.loadLibrary("hev-socks5-tunnel")
+            val binary = File(filesDir, "aether")
+            if (!binary.exists()) {
+                assets.open("aether").use { input -> binary.outputStream().use(input::copyTo) }
+                Os.chmod(binary.absolutePath, 493)
+            }
+            aether = ProcessBuilder(binary.absolutePath, "--masque", "--turbo", "-4")
+                .redirectErrorStream(true)
+                .redirectOutput(File(filesDir, "aether.log"))
+                .start()
+
+            if (!waitForSocks()) throw IllegalStateException("Aether SOCKS5 did not become ready")
+            val builder = Builder()
+                .setSession("MOHSEN VPN • Aether")
+                .setMtu(1400)
+                .addAddress("198.18.0.1", 30)
+                .addDnsServer("1.1.1.1")
+                .addDnsServer("1.0.0.1")
+                .addRoute("0.0.0.0", 0)
+                .addDisallowedApplication(packageName)
+            if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+            tun = builder.establish() ?: throw IllegalStateException("Android did not create the VPN interface")
+
+            val config = File(filesDir, "hev.yml")
+            config.writeText(
+                "tunnel:\n  name: tun0\n  mtu: 1400\n  ipv4: 198.18.0.1\n" +
+                "socks5:\n  address: 127.0.0.1\n  port: 1819\n  udp: 'udp'\n" +
+                "misc:\n  log-level: warn\n  tcp-buffer-size: 32768\n"
+            )
+            val fd = tun!!.fd
+            if (!bridge.TProxyStartService(config.absolutePath, fd)) {
+                throw IllegalStateException("TUN-to-SOCKS bridge failed to start")
+            }
+            isRunning = true
+            updateNotification("اتصال برقرار است • Aether MASQUE")
+            monitorCore()
+        } catch (error: Exception) {
+            updateNotification("اتصال برقرار نشد: ${error.message ?: "خطای نامشخص"}")
+            stopTunnel()
+        }
+    }
+
+    private fun waitForSocks(): Boolean {
+        repeat(30) {
+            if (aether?.isAlive != true) return false
+            try {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", 1819), 500) }
+                return true
+            } catch (_: Exception) { Thread.sleep(500) }
+        }
+        return false
+    }
+
+    private fun monitorCore() {
+        while (isRunning) {
+            if (aether?.isAlive != true || !bridge.TProxyIsRunning()) {
+                updateNotification("مسیر قطع شد؛ تلاش برای اتصال مجدد")
+                stopTunnel()
+                return
+            }
+            Thread.sleep(2500)
+        }
+    }
+
+    private fun stopTunnel() {
+        isRunning = false
+        try { bridge.TProxyStopService() } catch (_: Exception) {}
+        try { tun?.close() } catch (_: Exception) {}
+        tun = null
+        try { aether?.destroy() } catch (_: Exception) {}
+        aether = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun notification(message: String): Notification {
+        val channelId = "mohsen_vpn"
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(channelId, "MOHSEN VPN", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("MOHSEN VPN")
+            .setContentText(message)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification(message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+    }
+
+    companion object {
+        const val ACTION_START = "com.mohsenvpn.START"
+        const val ACTION_STOP = "com.mohsenvpn.STOP"
+        private const val NOTIFICATION_ID = 42
+        @Volatile var isRunning: Boolean = false
+            private set
+    }
+}
