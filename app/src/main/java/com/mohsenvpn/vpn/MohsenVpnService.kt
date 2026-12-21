@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import com.mohsenvpn.MainActivity
-import com.mohsenvpn.R
 import hev.htproxy.TProxyService
 import java.io.File
 import java.net.InetSocketAddress
@@ -29,15 +28,17 @@ class MohsenVpnService : VpnService() {
                 Thread { startTunnel() }.start()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startTunnel() {
         try {
             System.loadLibrary("hev-socks5-tunnel")
+            val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
+                ?: throw IllegalStateException("این دستگاه با ABI پشتیبانی‌شده سازگار نیست")
             val binary = File(filesDir, "aether")
             if (!binary.exists()) {
-                assets.open("aether").use { input -> binary.outputStream().use(input::copyTo) }
+                assets.open("$abi/aether").use { input -> binary.outputStream().use(input::copyTo) }
                 Os.chmod(binary.absolutePath, 493)
             }
             aether = ProcessBuilder(binary.absolutePath, "--masque", "--turbo", "-4")
@@ -63,8 +64,7 @@ class MohsenVpnService : VpnService() {
                 "socks5:\n  address: 127.0.0.1\n  port: 1819\n  udp: 'udp'\n" +
                 "misc:\n  log-level: warn\n  tcp-buffer-size: 32768\n"
             )
-            val fd = tun!!.fd
-            if (!bridge.TProxyStartService(config.absolutePath, fd)) {
+            if (!bridge.TProxyStartService(config.absolutePath, tun!!.fd)) {
                 throw IllegalStateException("TUN-to-SOCKS bridge failed to start")
             }
             isRunning = true

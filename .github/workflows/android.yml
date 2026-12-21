@@ -31,12 +31,11 @@ jobs:
             curl -fL "$url.sha256" -o "/tmp/aether-${arch}.sha256"
             expected="$(awk '{print $1}' "/tmp/aether-${arch}.sha256")"
             echo "$expected  /tmp/aether-${arch}.tar.gz" | sha256sum -c -
-            mkdir -p "/tmp/aether-${arch}"
+            mkdir -p "/tmp/aether-${arch}" "app/src/main/assets/$abi"
             tar -xzf "/tmp/aether-${arch}.tar.gz" -C "/tmp/aether-${arch}"
             bin="$(find "/tmp/aether-${arch}" -type f -name aether -perm -u+x | head -n1)"
             test -n "$bin"
-            cp "$bin" app/src/main/assets/aether
-            break
+            cp "$bin" "app/src/main/assets/$abi/aether"
           done
       - name: Build TUN bridge for Android ABIs
         shell: bash
