@@ -24,5 +24,12 @@ android {
         jvmTarget = "17"
     }
 
+    packaging {
+        jniLibs {
+            // Keep executable Aether and the JNI bridge as extracted files under nativeLibraryDir.
+            useLegacyPackaging = true
+        }
+    }
+
     buildFeatures { buildConfig = true }
 }
