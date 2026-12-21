@@ -18,14 +18,13 @@ import java.net.Socket
 class MohsenVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var aether: Process? = null
-    private val bridge = TProxyService()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopTunnel()
             ACTION_START -> {
                 startForeground(NOTIFICATION_ID, notification("در حال راه‌اندازی موتور Aether"))
-                Thread { startTunnel() }.start()
+                Thread({ startTunnel() }, "mohsen-vpn-start").start()
             }
         }
         return START_NOT_STICKY
@@ -33,7 +32,6 @@ class MohsenVpnService : VpnService() {
 
     private fun startTunnel() {
         try {
-            System.loadLibrary("hev-socks5-tunnel")
             val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
                 ?: throw IllegalStateException("این دستگاه با ABI پشتیبانی‌شده سازگار نیست")
             val binary = File(filesDir, "aether")
@@ -41,12 +39,18 @@ class MohsenVpnService : VpnService() {
                 assets.open("$abi/aether").use { input -> binary.outputStream().use(input::copyTo) }
                 Os.chmod(binary.absolutePath, 493)
             }
+
+            val log = File(filesDir, "aether.log")
             aether = ProcessBuilder(binary.absolutePath, "--masque", "--turbo", "-4")
                 .redirectErrorStream(true)
-                .redirectOutput(File(filesDir, "aether.log"))
+                .redirectOutput(log)
                 .start()
 
-            if (!waitForSocks()) throw IllegalStateException("Aether SOCKS5 did not become ready")
+            if (!waitForSocks()) {
+                val detail = if (log.exists()) log.readText().takeLast(1200) else "بدون گزارش"
+                throw IllegalStateException("Aether SOCKS5 روی پورت 1819 آماده نشد: $detail")
+            }
+
             val builder = Builder()
                 .setSession("MOHSEN VPN • Aether")
                 .setMtu(1400)
@@ -58,22 +62,25 @@ class MohsenVpnService : VpnService() {
                 .addRoute("::", 0)
                 .addDisallowedApplication(packageName)
             if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
-            tun = builder.establish() ?: throw IllegalStateException("Android did not create the VPN interface")
+            tun = builder.establish() ?: throw IllegalStateException("Android نتوانست رابط VPN را ایجاد کند")
 
             val config = File(filesDir, "hev.yml")
             config.writeText(
                 "tunnel:\n  name: tun0\n  mtu: 1400\n  ipv4: 198.18.0.1\n  ipv6: 'fd00:1:fd00:1::1'\n" +
-                "socks5:\n  address: 127.0.0.1\n  port: 1819\n  udp: 'udp'\n" +
-                "misc:\n  log-level: warn\n  tcp-buffer-size: 32768\n"
+                "socks5:\n  address: 127.0.0.1\n  port: 1819\n  domain-address-type: unspec\n  udp: 'udp'\n" +
+                "misc:\n  log-level: info\n  tcp-buffer-size: 32768\n"
             )
-            if (!bridge.TProxyStartService(config.absolutePath, tun!!.fd)) {
-                throw IllegalStateException("TUN-to-SOCKS bridge failed to start")
+
+            if (!TProxyService.TProxyStartService(config.absolutePath, tun!!.fd)) {
+                throw IllegalStateException("پل TUN-to-SOCKS نتوانست شروع شود")
             }
+
             isRunning = true
-            updateNotification("اتصال برقرار است • Aether MASQUE")
+            updateNotification("تونل راه‌اندازی شد؛ در انتظار تأیید عبور ترافیک")
             monitorCore()
         } catch (error: Exception) {
-            updateNotification("اتصال برقرار نشد: ${error.message ?: "خطای نامشخص"}")
+            isRunning = false
+            updateNotification("خطای اتصال: ${error.message ?: "نامشخص"}")
             stopTunnel()
         }
     }
@@ -84,25 +91,27 @@ class MohsenVpnService : VpnService() {
             try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", 1819), 500) }
                 return true
-            } catch (_: Exception) { Thread.sleep(1000) }
+            } catch (_: Exception) {
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { return false }
+            }
         }
         return false
     }
 
     private fun monitorCore() {
         while (isRunning) {
-            if (aether?.isAlive != true || !bridge.TProxyIsRunning()) {
-                updateNotification("مسیر قطع شد؛ موتور در حال توقف است")
+            if (aether?.isAlive != true || !TProxyService.TProxyIsRunning()) {
+                updateNotification("تونل متوقف شد؛ اتصال برقرار نیست")
                 stopTunnel()
                 return
             }
-            Thread.sleep(2500)
+            try { Thread.sleep(2500) } catch (_: InterruptedException) { return }
         }
     }
 
     private fun stopTunnel() {
         isRunning = false
-        try { bridge.TProxyStopService() } catch (_: Exception) {}
+        try { TProxyService.TProxyStopService() } catch (_: Exception) {}
         try { tun?.close() } catch (_: Exception) {}
         tun = null
         try { aether?.destroy() } catch (_: Exception) {}
