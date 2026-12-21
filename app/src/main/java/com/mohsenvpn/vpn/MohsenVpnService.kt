@@ -51,16 +51,18 @@ class MohsenVpnService : VpnService() {
                 .setSession("MOHSEN VPN • Aether")
                 .setMtu(1400)
                 .addAddress("198.18.0.1", 30)
+                .addAddress("fd00:1:fd00:1::1", 126)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("1.0.0.1")
                 .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
                 .addDisallowedApplication(packageName)
             if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
             tun = builder.establish() ?: throw IllegalStateException("Android did not create the VPN interface")
 
             val config = File(filesDir, "hev.yml")
             config.writeText(
-                "tunnel:\n  name: tun0\n  mtu: 1400\n  ipv4: 198.18.0.1\n" +
+                "tunnel:\n  name: tun0\n  mtu: 1400\n  ipv4: 198.18.0.1\n  ipv6: 'fd00:1:fd00:1::1'\n" +
                 "socks5:\n  address: 127.0.0.1\n  port: 1819\n  udp: 'udp'\n" +
                 "misc:\n  log-level: warn\n  tcp-buffer-size: 32768\n"
             )
@@ -77,12 +79,12 @@ class MohsenVpnService : VpnService() {
     }
 
     private fun waitForSocks(): Boolean {
-        repeat(30) {
+        repeat(90) {
             if (aether?.isAlive != true) return false
             try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", 1819), 500) }
                 return true
-            } catch (_: Exception) { Thread.sleep(500) }
+            } catch (_: Exception) { Thread.sleep(1000) }
         }
         return false
     }
@@ -90,7 +92,7 @@ class MohsenVpnService : VpnService() {
     private fun monitorCore() {
         while (isRunning) {
             if (aether?.isAlive != true || !bridge.TProxyIsRunning()) {
-                updateNotification("مسیر قطع شد؛ تلاش برای اتصال مجدد")
+                updateNotification("مسیر قطع شد؛ موتور در حال توقف است")
                 stopTunnel()
                 return
             }
